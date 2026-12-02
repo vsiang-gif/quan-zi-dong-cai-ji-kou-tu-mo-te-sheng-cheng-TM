@@ -2,6 +2,49 @@ import { kickAuto } from "./auto"
 import { db, getAccessKey, getSettings, now, updateProduct } from "./db"
 import { langFromSite } from "./config"
 import { extFromType, hashBuffer, saveFile } from "./files"
+import { detectTone } from "./compose"
+import { runAfterCut } from "./pipeline"
+
+// 批量导入已抠好的印花时，标题/模特图一个一个排队出，别同时打爆 AI。
+const g = globalThis as unknown as { __podPrintAfter?: Promise<unknown> }
+function queueAfterCut(id: number) {
+  g.__podPrintAfter = (g.__podPrintAfter ?? Promise.resolve()).then(() => runAfterCut(id)).catch(() => {})
+}
+
+async function ingestPrint(
+  image: { buf: Buffer; type: string },
+  input: IngestInput,
+  site: string,
+  lang: string,
+  sourceUrl: string | null,
+  title: string,
+): Promise<{ id: number; created: boolean }> {
+  const hash = hashBuffer(image.buf)
+  const dup = db().prepare("SELECT id FROM products WHERE image_hash = ?").get(hash) as { id: number } | undefined
+  if (dup) return { id: dup.id, created: false }
+
+  const ts = now()
+  const info = db()
+    .prepare(
+      `INSERT INTO products (site, lang, source_url, original_title, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(site, lang, sourceUrl, title, input.device ?? null, ts, ts)
+  const id = Number(info.lastInsertRowid)
+  const rel = await saveFile("print", id, image.buf, extFromType(image.type, input.imageUrl))
+  updateProduct(id, {
+    print_image: rel,
+    print_tone: await detectTone(image.buf),
+    image_hash: hash,
+    cut_status: "done",
+    cut_error: null,
+    cut_by: "导入",
+    qualified: 0,
+    pipeline_error: null,
+  })
+  queueAfterCut(id)
+  return { id, created: true }
+}
 
 export function checkKey(req: Request): boolean {
   const key = req.headers.get("x-pod-key") || new URL(req.url).searchParams.get("key")
@@ -24,6 +67,8 @@ export type IngestInput = {
   device?: string
   // 不填则按设置里的「采集入库去向」；网页里手动添加商品会明确传 library
   target?: "inbox" | "library"
+  // print：图片本身就是已经抠好的印花（透明底），直接入库为「已抠图」，不再走抠图队列
+  kind?: "original" | "print"
 }
 
 async function fetchImage(url: string, referer?: string): Promise<{ buf: Buffer; type: string }> {
@@ -55,6 +100,8 @@ export async function ingestProduct(input: IngestInput): Promise<{ id: number; c
     image = await fetchImage(input.imageUrl, sourceUrl ?? undefined)
   }
   if (!image) throw new Error("缺少主图（imageUrl 或 imageBase64）")
+
+  if (input.kind === "print") return ingestPrint(image, input, site, lang, sourceUrl, title)
 
   // 同一张原主图（内容一样）收集箱和商品库里都只留一份，不管链接是不是同一个。
   const hash = hashBuffer(image.buf)

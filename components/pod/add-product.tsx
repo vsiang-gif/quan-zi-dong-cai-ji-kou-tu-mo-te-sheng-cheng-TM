@@ -18,7 +18,15 @@ type Job = { imageUrl: string } | { file: File }
 // 同时跑几个，避免一次选几百张时把本机卡死。
 const CONCURRENCY = 3
 
+type Kind = "original" | "print"
+
+const KINDS: { value: Kind; label: string; hint: string }[] = [
+  { value: "original", label: "原主图（自动抠图）", hint: "导入后进入抠图队列，抠完自动出标题和模特图" },
+  { value: "print", label: "已抠好的印花", hint: "请用透明底 PNG；直接入库为「已抠图」，不再抠图，按设置自动出标题和模特图" },
+]
+
 export function AddProduct({ onAdded }: { onAdded: () => void }) {
+  const [kind, setKind] = useState<Kind>("original")
   const [urlText, setUrlText] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
@@ -47,6 +55,7 @@ export function AddProduct({ onAdded }: { onAdded: () => void }) {
       for (let job = queue.shift(); job; job = queue.shift()) {
         try {
           const res = await call<{ created?: boolean }>("/api/products", "POST", {
+            kind,
             imageUrl: "imageUrl" in job ? job.imageUrl : undefined,
             imageBase64: "file" in job ? await toBase64(job.file) : undefined,
           })
@@ -78,11 +87,35 @@ export function AddProduct({ onAdded }: { onAdded: () => void }) {
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-      <h2 className="text-sm font-semibold">手动添加商品</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">手动添加商品</h2>
+        <div role="radiogroup" aria-label="导入类型" className="flex rounded-md bg-muted p-0.5 text-sm">
+          {KINDS.map((k) => (
+            <button
+              key={k.value}
+              type="button"
+              role="radio"
+              aria-checked={kind === k.value}
+              disabled={busy}
+              onClick={() => setKind(k.value)}
+              className={`rounded px-3 py-1 transition-colors ${
+                kind === k.value ? "bg-background font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="-mt-1 text-xs text-muted-foreground">{KINDS.find((k) => k.value === kind)?.hint}</p>
       <div className="flex flex-col gap-3 md:flex-row md:items-start">
         <textarea
-          aria-label="主图链接"
-          placeholder="主图链接，可一次粘贴多个（每行一个）；或右侧选择文件"
+          aria-label={kind === "print" ? "印花图链接" : "主图链接"}
+          placeholder={
+            kind === "print"
+              ? "已抠好的印花图链接，可一次粘贴多个（每行一个）；或右侧选择文件"
+              : "主图链接，可一次粘贴多个（每行一个）；或右侧选择文件"
+          }
           value={urlText}
           onChange={(e) => setUrlText(e.target.value)}
           disabled={busy}
@@ -90,7 +123,7 @@ export function AddProduct({ onAdded }: { onAdded: () => void }) {
           className={`${field} min-w-0 flex-1 resize-y`}
         />
         <label className="flex h-9 shrink-0 cursor-pointer items-center rounded-md border border-input px-3 text-sm hover:bg-accent">
-          {files.length ? `已选 ${files.length} 张图片` : "选择文件（可多选）"}
+          {files.length ? `已选 ${files.length} 张图片` : kind === "print" ? "选择印花文件（可多选）" : "选择文件（可多选）"}
           <input
             ref={fileInput}
             type="file"
